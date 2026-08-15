@@ -1,3 +1,4 @@
+import argparse
 import logging
 import os
 from collections.abc import AsyncIterator
@@ -6,6 +7,7 @@ from dataclasses import dataclass
 
 
 from mcp.server.fastmcp import FastMCP
+from mcp.server.transport_security import TransportSecuritySettings
 from moomoo.common import ft_logger
 from moomoo_mcp.services.base_service import MoomooService
 from moomoo_mcp.services.market_data_service import MarketDataService
@@ -106,7 +108,7 @@ async def app_lifespan(server: FastMCP) -> AsyncIterator[AppContext]:
 mcp = FastMCP(
     "Moomoo Trading",
     lifespan=app_lifespan,
-    dependencies=["moomoo-api", "pandas"] 
+    dependencies=["moomoo-api", "pandas"],
 )
 
 # Import tools to register them
@@ -116,8 +118,57 @@ import moomoo_mcp.tools.market_data
 import moomoo_mcp.tools.trading
 
 def main():
-    """Entry point for the MCP server."""
-    mcp.run()
+    """Entry point for the MCP server.
+
+    Supports both CLI flags and environment variables (CLI takes precedence).
+    Defaults are unchanged from before (stdio transport, 127.0.0.1:8000) —
+    existing stdio/localhost users see no behavior change.
+    """
+    parser = argparse.ArgumentParser(description="moomoo-api-mcp server")
+    parser.add_argument(
+        "--transport",
+        choices=["stdio", "sse", "streamable-http"],
+        default=os.environ.get("MCP_TRANSPORT", "stdio"),
+        help="Transport protocol (default: stdio)",
+    )
+    parser.add_argument(
+        "--host",
+        default=os.environ.get("MCP_HOST", "127.0.0.1"),
+        help="Host to bind for sse/streamable-http transports (default: 127.0.0.1)",
+    )
+    parser.add_argument(
+        "--port",
+        type=int,
+        default=int(os.environ.get("MCP_PORT", "8000")),
+        help="Port to bind for sse/streamable-http transports (default: 8000)",
+    )
+    parser.add_argument(
+        "--allowed-hosts",
+        default=os.environ.get("MCP_ALLOWED_HOSTS", ""),
+        help="Comma-separated Host header values to accept when running "
+             "behind a reverse proxy with a real domain (e.g. "
+             "'example.com,127.0.0.1:8000'). Required if this server is "
+             "reachable via anything other than localhost, or every request "
+             "gets rejected with 421 Misdirected Request by FastMCP's "
+             "default DNS-rebinding protection.",
+    )
+    parser.add_argument(
+        "--allowed-origins",
+        default=os.environ.get("MCP_ALLOWED_ORIGINS", ""),
+        help="Comma-separated allowed Origin header values (e.g. "
+             "'https://example.com'). See --allowed-hosts.",
+    )
+    args = parser.parse_args()
+
+    mcp.settings.host = args.host
+    mcp.settings.port = args.port
+    if args.allowed_hosts:
+        mcp.settings.transport_security = TransportSecuritySettings(
+            allowed_hosts=[h.strip() for h in args.allowed_hosts.split(",")],
+            allowed_origins=[o.strip() for o in args.allowed_origins.split(",")] if args.allowed_origins else [],
+        )
+
+    mcp.run(transport=args.transport)
 
 if __name__ == "__main__":
     main()
